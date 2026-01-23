@@ -30,17 +30,22 @@ export async function getManifest() {
           service_worker: 'dist/background/index.mjs',
         },
     icons: {
-      16: 'assets/icon-512.png',
-      48: 'assets/icon-512.png',
-      128: 'assets/icon-512.png',
+      16: 'assets/icon-16.png',
+      48: 'assets/icon-48.png',
+      128: 'assets/icon-128.png',
     },
     permissions: [
       'tabs',
       'storage',
       'activeTab',
-      'sidePanel',
+      ...(isFirefox ? [] : ['sidePanel']), // Firefox 不支持 sidePanel
+      'cookies',
+      'clipboardRead',
+      'clipboardWrite',
     ],
-    host_permissions: ['*://*/*'],
+    host_permissions: [
+      '<all_urls>',
+    ],
     content_scripts: [
       {
         matches: [
@@ -63,6 +68,22 @@ export async function getManifest() {
         ? `script-src \'self\' http://localhost:${port}; object-src \'self\'`
         : 'script-src \'self\'; object-src \'self\'',
     },
+  }
+
+  // Firefox专用配置：添加扩展ID以支持未签名安装
+  // 参考：https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/manifest.json/browser_specific_settings
+  if (isFirefox) {
+    (manifest as any).browser_specific_settings = {
+      gecko: {
+        id: 'storagemanager@xScruffers.github.com',
+        strict_min_version: '113.0',
+        // Firefox要求所有新扩展必须声明数据收集权限
+        // 参考：https://mzl.la/firefox-builtin-data-consent
+        data_collection_permissions: {
+          required: ['none'], // 不收集任何数据
+        },
+      },
+    }
   }
 
   // add sidepanel

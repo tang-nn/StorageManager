@@ -1,5 +1,6 @@
 import { onMessage, sendMessage } from 'webext-bridge/background'
 import type { Tabs } from 'webextension-polyfill'
+import '../logic/messages'
 
 // only on dev mode
 if (import.meta.hot) {
@@ -62,4 +63,25 @@ onMessage('get-current-tab', async () => {
       title: undefined,
     }
   }
+})
+
+onMessage('get-cookies', async ({ data }): Promise<any> => {
+  return await browser.cookies.getAll({ url: data.url })
+})
+
+onMessage('set-cookie', async ({ data }): Promise<any> => {
+  const url = new URL(data.url)
+  return await browser.cookies.set({
+    url: data.url,
+    name: data.name,
+    value: data.value,
+    domain: url.hostname,
+  })
+})
+
+onMessage('delete-cookie', async ({ data }): Promise<any> => {
+  return await browser.cookies.remove({
+    url: data.url,
+    name: data.name,
+  })
 })
