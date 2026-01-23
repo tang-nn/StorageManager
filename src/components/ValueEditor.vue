@@ -71,10 +71,11 @@ function onSave() {
 
 <template>
   <div class="flex flex-col h-full bg-white border-l border-gray-200">
-    <div class="flex items-center justify-between px-4 py-2 border-b border-gray-200 bg-gray-50">
+    <div class="flex items-center justify-between px-3 py-2 border-b border-gray-200 bg-gray-50 h-[48px]">
       <span class="text-xs font-bold text-gray-500 uppercase">{{ title || 'No key selected' }}</span>
       <button
-        v-if="title" class="px-2 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors"
+        v-if="title"
+        class="px-2 py-1 text-xs bg-blue-600 text-white rounded hover:bg-blue-700 transition-colors my-1"
         @click="onSave"
       >
         Save Changes

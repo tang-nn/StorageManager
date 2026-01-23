@@ -874,7 +874,7 @@ onUnmounted(() => {
           <div class="i-carbon-vmdk-disk text-sm" />
         </button>
         <button class="p-1.5 hover:bg-gray-100 rounded text-green-600" title="导入" @click="showImportModal = true">
-          <div class="i-carbon-upload text-sm" />
+          <div class="i-carbon-document-import text-sm" />
         </button>
         <button class="p-1.5 hover:bg-gray-100 rounded" title="Refresh" @click="() => refresh(0)">
           <div class="i-carbon-renew text-sm" />
@@ -980,23 +980,38 @@ onUnmounted(() => {
       v-if="showExportModal" class="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
       @click.self="showExportModal = false"
     >
-      <div class="bg-white rounded-lg shadow-xl p-6 w-80">
-        <h3 class="text-lg font-bold mb-4">
-          导出当前 ({{ currentType }})
-        </h3>
-        <div class="flex flex-col gap-2">
-          <button
-            class="w-full py-2 bg-blue-50 text-blue-700 rounded hover:bg-blue-100 font-bold flex items-center justify-center gap-2"
-            @click="handleExportAction('current', 'clipboard')"
-          >
-            <div class="i-carbon-copy text-sm" /> 导出到剪贴板
+      <div class="bg-white rounded-lg shadow-xl w-80 overflow-hidden flex flex-col">
+        <!-- Header -->
+        <div class="flex items-center justify-between p-4 border-b border-gray-200 bg-blue-50">
+          <h3 class="text-lg font-bold text-blue-800">
+            导出当前 ({{ currentType }})
+          </h3>
+          <button class="p-1 hover:bg-blue-100 rounded text-blue-800" @click="showExportModal = false">
+            <div class="i-carbon-close text-lg" />
           </button>
-          <button
-            class="w-full py-2 bg-gray-50 text-gray-700 rounded hover:bg-gray-100 font-bold flex items-center justify-center gap-2"
-            @click="handleExportAction('current', 'file')"
-          >
-            <div class="i-carbon-document-download text-sm" /> 导出为文件
-          </button>
+        </div>
+
+        <!-- Content -->
+        <div class="p-6">
+          <div class="flex flex-col gap-3">
+            <button
+              class="w-full py-3 bg-blue-600 text-white rounded hover:bg-blue-700 font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+              @click="handleExportAction('current', 'clipboard')"
+            >
+              <div class="i-carbon-copy text-sm" /> 导出到剪贴板
+            </button>
+            <div class="flex items-center gap-2 my-1">
+              <div class="flex-1 h-px bg-gray-200" />
+              <span class="text-[10px] text-gray-400 font-bold uppercase">或</span>
+              <div class="flex-1 h-px bg-gray-200" />
+            </div>
+            <button
+              class="w-full py-3 bg-gray-100 text-gray-700 rounded hover:bg-gray-200 font-bold flex items-center justify-center gap-2 transition-colors"
+              @click="handleExportAction('current', 'file')"
+            >
+              <div class="i-carbon-document-download text-sm" /> 导出为文件
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1006,23 +1021,38 @@ onUnmounted(() => {
       v-if="showExportAllModal" class="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
       @click.self="showExportAllModal = false"
     >
-      <div class="bg-white rounded-lg shadow-xl p-6 w-80">
-        <h3 class="text-lg font-bold mb-4 text-indigo-700">
-          导出全部数据
-        </h3>
-        <div class="flex flex-col gap-2">
-          <button
-            class="w-full py-2 bg-indigo-50 text-indigo-700 rounded hover:bg-indigo-100 font-bold flex items-center justify-center gap-2"
-            @click="handleExportAction('all', 'clipboard')"
-          >
-            <div class="i-carbon-copy text-sm" /> 导出全部到剪贴板
+      <div class="bg-white rounded-lg shadow-xl w-80 overflow-hidden flex flex-col">
+        <!-- Header -->
+        <div class="flex items-center justify-between p-4 border-b border-gray-200 bg-indigo-50">
+          <h3 class="text-lg font-bold text-indigo-800">
+            导出全部数据
+          </h3>
+          <button class="p-1 hover:bg-indigo-100 rounded text-indigo-800" @click="showExportAllModal = false">
+            <div class="i-carbon-close text-lg" />
           </button>
-          <button
-            class="w-full py-2 bg-gray-50 text-gray-700 rounded hover:bg-gray-100 font-bold flex items-center justify-center gap-2"
-            @click="handleExportAction('all', 'file')"
-          >
-            <div class="i-carbon-document-download text-sm" /> 导出全部为文件
-          </button>
+        </div>
+
+        <!-- Content -->
+        <div class="p-6">
+          <div class="flex flex-col gap-3">
+            <button
+              class="w-full py-3 bg-indigo-600 text-white rounded hover:bg-indigo-700 font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+              @click="handleExportAction('all', 'clipboard')"
+            >
+              <div class="i-carbon-copy text-sm" /> 导出全部到剪贴板
+            </button>
+            <div class="flex items-center gap-2 my-1">
+              <div class="flex-1 h-px bg-gray-200" />
+              <span class="text-[10px] text-gray-400 font-bold uppercase">或</span>
+              <div class="flex-1 h-px bg-gray-200" />
+            </div>
+            <button
+              class="w-full py-3 bg-gray-100 text-gray-700 rounded hover:bg-gray-200 font-bold flex items-center justify-center gap-2 transition-colors"
+              @click="handleExportAction('all', 'file')"
+            >
+              <div class="i-carbon-document-download text-sm" /> 导出全部为文件
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1064,7 +1094,7 @@ onUnmounted(() => {
               class="w-full py-3 bg-gray-100 text-gray-700 rounded hover:bg-gray-200 font-bold flex items-center justify-center gap-2 transition-colors"
               @click="handleImportAction('file')"
             >
-              <div class="i-carbon-document-import text-sm" /> 从文件导入
+              <div class="i-carbon-document-add text-sm" /> 从文件导入
             </button>
           </div>
         </div>
@@ -1075,7 +1105,7 @@ onUnmounted(() => {
     <div class="flex-1 flex overflow-hidden content-split-view">
       <!-- Left: List -->
       <div class="flex flex-col border-r border-gray-200 bg-white left-list-panel">
-        <div class="flex items-center justify-between px-3 py-1 bg-gray-50 border-b border-gray-200">
+        <div class="flex items-center justify-between px-3 py-2 bg-gray-50 border-b border-gray-200 h-[48px]">
           <button
             class="text-[10px] text-gray-500 hover:text-blue-600 uppercase font-bold flex items-center gap-1"
             @click="isExpanded = !isExpanded"
@@ -1094,9 +1124,9 @@ onUnmounted(() => {
       </div>
 
       <!-- Right: Editor -->
-      <div class="flex-1 bg-white right-editor-panel">
+      <div class="flex flex-col bg-white right-editor-panel">
         <ValueEditor
-          v-model="selectedValue"
+          v-model="selectedValue" class="flex-1"
           :title="selectedPropertyPath ? `${selectedKey}.${selectedPropertyPath}` : selectedKey" @save="handleSave"
         />
       </div>
@@ -1129,10 +1159,12 @@ body {
 /* 默认双栏布局 */
 .left-list-panel {
   width: 40%;
+  flex-shrink: 0;
 }
 
 .right-editor-panel {
-  display: block;
+  display: flex;
+  flex: 1;
 }
 
 /* 当宽度小于等于 450px 时，隐藏右侧编辑框 */
