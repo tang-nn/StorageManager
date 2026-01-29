@@ -1,3 +1,4 @@
+import process from 'node:process'
 import { defineConfig } from 'vite'
 import { sharedConfig } from './vite.config.mjs'
 import { isDev, r } from './scripts/utils'
@@ -9,6 +10,7 @@ export default defineConfig({
   define: {
     '__DEV__': isDev,
     '__NAME__': JSON.stringify(packageJson.name),
+    '__FIREFOX__': process.env.EXTENSION === 'firefox',
     // https://github.com/vitejs/vite/issues/9320
     // https://github.com/vitejs/vite/issues/9186
     'process.env.NODE_ENV': JSON.stringify(isDev ? 'development' : 'production'),

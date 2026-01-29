@@ -14,8 +14,8 @@ export async function getManifest() {
     version: pkg.version,
     description: pkg.description,
     action: {
-      default_icon: 'assets/icon-512.png',
-      default_popup: 'dist/popup/index.html',
+      default_icon: 'assets/icon-128.png',
+      ...(isFirefox ? {} : { default_popup: 'dist/popup/index.html' }),
     },
     options_ui: {
       page: 'dist/options/index.html',
@@ -23,15 +23,14 @@ export async function getManifest() {
     },
     background: isFirefox
       ? {
-          scripts: ['dist/background/index.mjs'],
-          type: 'module',
+          scripts: ['dist/background/index.js'],
         }
       : {
-          service_worker: 'dist/background/index.mjs',
+          service_worker: 'dist/background/index.js',
         },
     icons: {
-      16: 'assets/icon-16.png',
-      48: 'assets/icon-48.png',
+      32: 'assets/icon-32.png',
+      64: 'assets/icon-64.png',
       128: 'assets/icon-128.png',
     },
     permissions: [
@@ -54,6 +53,8 @@ export async function getManifest() {
         js: [
           'dist/contentScripts/index.global.js',
         ],
+        run_at: 'document_start',
+        all_frames: true,
       },
     ],
     web_accessible_resources: [

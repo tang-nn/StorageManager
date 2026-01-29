@@ -1,6 +1,14 @@
+import { watch } from 'vue'
 import type { App } from 'vue'
+import { customFonts } from '~/logic/storage'
 
 export function setupApp(app: App) {
+  // 应用全局字体优先级
+  watch(customFonts, (fonts) => {
+    if (fonts && fonts.length > 0)
+      document.body.style.fontFamily = fonts.join(', ')
+  }, { immediate: true, deep: true })
+
   // Inject a globally available `$app` object in template
   app.config.globalProperties.$app = {
     context: '',

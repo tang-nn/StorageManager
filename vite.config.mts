@@ -1,6 +1,7 @@
 /// <reference types="vitest" />
 
 import { dirname, relative } from 'node:path'
+import process from 'node:process'
 import type { UserConfig } from 'vite'
 import { defineConfig } from 'vite'
 import Vue from '@vitejs/plugin-vue'
@@ -22,6 +23,7 @@ export const sharedConfig: UserConfig = {
   define: {
     __DEV__: isDev,
     __NAME__: JSON.stringify(packageJson.name),
+    __FIREFOX__: process.env.EXTENSION === 'firefox',
   },
   plugins: [
     Vue(),

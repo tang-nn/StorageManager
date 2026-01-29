@@ -2,6 +2,8 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { sendMessage } from 'webext-bridge/popup'
 import Toast from '../components/Toast.vue'
+import { isFirefox } from '~/env'
+import '../logic/messages'
 
 type StorageType = 'local' | 'session' | 'cookies' | 'indexeddb'
 
@@ -60,6 +62,40 @@ const storageSize = ref({ current: 0, total: 0 })
 const matchedPaths = ref<Set<string>>(new Set())
 const toasts = ref<ToastItem[]>([])
 let toastIdCounter = 0
+
+// 拖拽调整宽度相关
+const leftPanelWidth = ref(40) // 初始宽度百分比
+const isResizing = ref(false)
+
+function startResizing() {
+  isResizing.value = true
+  document.addEventListener('mousemove', handleMouseMove)
+  document.addEventListener('mouseup', stopResizing)
+  // 防止拖拽时选中文字
+  document.body.style.userSelect = 'none'
+  document.body.style.cursor = 'col-resize'
+}
+
+function handleMouseMove(e: MouseEvent) {
+  if (!isResizing.value)
+    return
+
+  // 计算左侧面板占窗口宽度的百分比
+  const newWidth = (e.clientX / window.innerWidth) * 100
+
+  // 限制最小和最大宽度
+  if (newWidth > 15 && newWidth < 85) {
+    leftPanelWidth.value = newWidth
+  }
+}
+
+function stopResizing() {
+  isResizing.value = false
+  document.removeEventListener('mousemove', handleMouseMove)
+  document.removeEventListener('mouseup', stopResizing)
+  document.body.style.userSelect = ''
+  document.body.style.cursor = ''
+}
 
 // Toast 消息管理
 function showToast(message: string, type: 'success' | 'error' | 'info' | 'warning' = 'info', duration?: number) {
@@ -147,10 +183,18 @@ async function getAllStorageData() {
 
   // 获取 Local 和 Session
   try {
-    result.local = await browser.tabs.sendMessage(tab.id, { type: 'get-storage-data', storageType: 'local' })
-    result.session = await browser.tabs.sendMessage(tab.id, { type: 'get-storage-data', storageType: 'session' })
+    result.local = await sendMessage('proxy-get-storage', { tabId: tab.id, storageType: 'local' }, 'background')
+    result.session = await sendMessage('proxy-get-storage', { tabId: tab.id, storageType: 'session' }, 'background')
+
+    // 获取 IndexedDB
+    const idbData = await sendMessage('proxy-get-storage', { tabId: tab.id, storageType: 'indexeddb' }, 'background')
+    if (idbData) {
+      result.indexedDB = idbData
+    }
   }
-  catch { /* Error fetching tab storage */ }
+  catch (_e) {
+    console.warn('[Sidepanel] Error fetching tab storage for export:', _e)
+  }
 
   // 获取 Cookies
   try {
@@ -164,6 +208,18 @@ async function getAllStorageData() {
   catch { /* Error fetching cookies */ }
 
   return result
+}
+
+// 处理文件选择变化
+async function handleFileChange(e: any) {
+  const file = e.target.files[0]
+  if (!file)
+    return
+  const reader = new FileReader()
+  reader.onload = async (event: any) => {
+    await processImportData(event.target.result)
+  }
+  reader.readAsText(file)
 }
 
 // 导出功能
@@ -212,11 +268,14 @@ async function handleExportAction(scope: 'current' | 'all', target: 'clipboard' 
     const blob = new Blob([jsonString], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
+    a.style.display = 'none'
+    document.body.appendChild(a)
     a.href = url
     // 最终格式：域名_端口_类型.json
     const finalFilename = `${hostAndPort}_${typeLabel}.json`
     a.download = finalFilename
     a.click()
+    document.body.removeChild(a)
     URL.revokeObjectURL(url)
     showToast(`文件已导出: ${finalFilename}`, 'success')
   }
@@ -238,21 +297,12 @@ async function handleImportAction(source: 'clipboard' | 'file') {
     }
   }
   else {
-    // 文件选择逻辑由 input[type=file] 处理
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.accept = '.json'
-    input.onchange = async (e: any) => {
-      const file = e.target.files[0]
-      if (!file)
-        return
-      const reader = new FileReader()
-      reader.onload = async (event: any) => {
-        await processImportData(event.target.result)
-      }
-      reader.readAsText(file)
+    // 使用 DOM 中的隐藏 input 以获得更好的浏览器兼容性
+    const fileInput = document.getElementById('import-file-input') as HTMLInputElement
+    if (fileInput) {
+      fileInput.value = ''
+      fileInput.click()
     }
-    input.click()
     showImportModal.value = false
     return
   }
@@ -272,19 +322,37 @@ async function processImportData(jsonString: string) {
     showToast('正在导入数据...', 'info')
 
     // 遍历所有存储类型进行写入
-    const types = ['local', 'session', 'cookies'] // 暂时支持这三种
+    const types = ['local', 'session', 'cookies', 'indexeddb']
     for (const type of types) {
-      const storageKey = type === 'indexedDB' ? 'indexedDB' : type
+      const storageKey = type === 'indexeddb' ? 'indexedDB' : type
       const itemsToImport = data[storageKey] || {}
 
       if (type === 'local' || type === 'session') {
         for (const [key, value] of Object.entries(itemsToImport)) {
-          await browser.tabs.sendMessage(tab.id, {
-            type: 'set-storage-data',
-            storageType: type,
+          await sendMessage('proxy-set-storage', {
+            tabId: tab.id,
+            storageType: type as any,
             key,
             value: String(value),
-          })
+          }, 'background')
+        }
+      }
+      else if (type === 'indexeddb') {
+        for (const [fullKey, value] of Object.entries(itemsToImport)) {
+          const parts = fullKey.split(' > ')
+          if (parts.length >= 3) {
+            const dbName = parts[0]
+            const storeName = parts[1]
+            const key = parts.slice(2).join(' > ')
+            await sendMessage('proxy-set-storage', {
+              tabId: tab.id,
+              storageType: 'indexeddb',
+              dbName,
+              storeName,
+              key,
+              value: String(value),
+            }, 'background')
+          }
         }
       }
       else if (type === 'cookies') {
@@ -309,21 +377,95 @@ async function copyFromTab(tabId: number) {
     if (!currentTab?.id)
       return
 
-    // 获取源标签页的数据
-    const sourceData = await browser.tabs.sendMessage(tabId, {
-      type: 'get-storage-data',
-      storageType: currentType.value,
-    }) as Record<string, string>
+    let sourceData: Record<string, string> = {}
+
+    // 获取源标签页的数据 (优先使用火狐直接通信或原生代理)
+    if (isFirefox) {
+      try {
+        sourceData = await browser.tabs.sendMessage(tabId, {
+          type: 'get-storage-data',
+          storageType: currentType.value,
+        })
+      }
+      catch {
+        try {
+          sourceData = await sendMessage('proxy-get-storage', {
+            tabId,
+            storageType: currentType.value as any,
+          }, 'background') as Record<string, string>
+        }
+        catch {
+          sourceData = await browser.runtime.sendMessage({
+            type: 'native-proxy-get-storage',
+            tabId,
+            storageType: currentType.value,
+          })
+        }
+      }
+    }
+    else {
+      sourceData = await sendMessage('proxy-get-storage', {
+        tabId,
+        storageType: currentType.value as any,
+      }, 'background') as Record<string, string>
+    }
 
     // 将数据写入当前标签页
-    if (currentType.value === 'local' || currentType.value === 'session') {
+    if (currentType.value === 'local' || currentType.value === 'session' || currentType.value === 'indexeddb') {
       for (const [key, value] of Object.entries(sourceData)) {
-        await browser.tabs.sendMessage(currentTab.id, {
-          type: 'set-storage-data',
+        const payload: any = {
+          tabId: currentTab.id,
           storageType: currentType.value,
           key,
           value,
-        })
+        }
+
+        if (currentType.value === 'indexeddb') {
+          const parts = key.split(' > ')
+          if (parts.length >= 3) {
+            payload.dbName = parts[0]
+            payload.storeName = parts[1]
+            payload.key = parts.slice(2).join(' > ')
+          }
+        }
+
+        if (isFirefox) {
+          try {
+            await browser.tabs.sendMessage(currentTab.id, {
+              type: 'set-storage-data',
+              ...payload,
+            })
+          }
+          catch {
+            try {
+              await sendMessage('proxy-set-storage', payload, 'background')
+            }
+            catch {
+              await browser.runtime.sendMessage({
+                type: 'native-proxy-set-storage',
+                ...payload,
+              })
+            }
+          }
+        }
+        else {
+          await sendMessage('proxy-set-storage', payload, 'background')
+        }
+      }
+    }
+    else if (currentType.value === 'cookies') {
+      // 如果是 Cookie 类型，直接使用 browser.cookies API (火狐下最稳定)
+      const targetUrl = currentTab.url || ''
+      if (targetUrl) {
+        const url = new URL(targetUrl)
+        for (const [key, value] of Object.entries(sourceData)) {
+          await browser.cookies.set({
+            url: targetUrl,
+            name: key,
+            value,
+            domain: url.hostname,
+          })
+        }
       }
     }
 
@@ -332,7 +474,8 @@ async function copyFromTab(tabId: number) {
     await refresh(0)
     showToast(`成功复制 ${Object.keys(sourceData).length} 项数据！`, 'success')
   }
-  catch {
+  catch (err) {
+    console.error('[Sidepanel] Copy failed:', err)
     showToast(`复制失败`, 'error')
   }
 }
@@ -468,6 +611,9 @@ function calculateStorageSize() {
     else if (currentType.value === 'cookies') {
       totalSize = 4 * 1024 // Cookies 每个域名约 4KB
     }
+    else if (currentType.value === 'indexeddb') {
+      totalSize = 50 * 1024 * 1024 // IndexedDB 通常很大，这里设个 50MB 示意
+    }
 
     storageSize.value = { current: currentSize, total: totalSize }
   }
@@ -496,6 +642,11 @@ async function refresh(retryCount = 0) {
       return
     }
 
+    // 切换类型时，或者初次加载时，先清空当前显示的数据，防止显示旧类型的残留数据
+    if (currentRetry === 0) {
+      items.value = {}
+    }
+
     // 检查是否为受限页面（chrome:// 或 edge:// 等内部页面）
     if (tab.url.startsWith('chrome://') || tab.url.startsWith('edge://') || tab.url.startsWith('about:')) {
       items.value = {}
@@ -510,15 +661,99 @@ async function refresh(retryCount = 0) {
     let data: Record<string, string> = {}
     if (currentType.value === 'local' || currentType.value === 'session') {
       try {
-        data = await browser.tabs.sendMessage(tab.id, {
-          type: 'get-storage-data',
-          storageType: currentType.value,
-        })
+        // 在火狐中，尝试多几次 ping 确保通道就绪
+        let pingSuccess = false
+
+        // 火狐环境下优先使用直接通信
+        if (isFirefox) {
+          // eslint-disable-next-line no-console
+          console.log(`[Sidepanel] Firefox detected. TabID: ${tab.id}, URL: ${tab.url}`)
+          // eslint-disable-next-line no-console
+          console.log('[Sidepanel] Trying direct tab communication...')
+          try {
+            const res = await browser.tabs.sendMessage(tab.id, { type: 'ping' })
+            if (res === 'pong') {
+              // eslint-disable-next-line no-console
+              console.log('[Sidepanel] Direct ping success')
+              pingSuccess = true
+            }
+          }
+          catch {
+            console.warn('[Sidepanel] Direct ping failed, falling back to proxy path...')
+          }
+        }
+
+        if (!pingSuccess) {
+          for (let i = 0; i < 3; i++) {
+            try {
+              await sendMessage('proxy-ping', { tabId: tab.id }, 'background')
+              pingSuccess = true
+              break
+            }
+            catch {
+              // 尝试原生方式 ping
+              if (isFirefox) {
+                try {
+                  const res = await browser.runtime.sendMessage({
+                    type: 'native-proxy-ping',
+                    tabId: tab.id,
+                  })
+                  if (res === 'pong') {
+                    pingSuccess = true
+                    break
+                  }
+                }
+                catch { /* ignore */ }
+              }
+              await new Promise(resolve => setTimeout(resolve, 500))
+            }
+          }
+        }
+
+        if (!pingSuccess && currentRetry === 0) {
+          console.warn('[Sidepanel] Initial ping failed, background might be initializing...')
+        }
+
+        // 获取数据逻辑
+        if (isFirefox) {
+          try {
+            // eslint-disable-next-line no-console
+            console.log('[Sidepanel] Requesting data via direct tab message...')
+            data = await browser.tabs.sendMessage(tab.id, {
+              type: 'get-storage-data',
+              storageType: currentType.value,
+            })
+          }
+          catch {
+            try {
+              data = await sendMessage('proxy-get-storage', {
+                tabId: tab.id,
+                storageType: currentType.value,
+              }, 'background')
+            }
+            catch {
+              // eslint-disable-next-line no-console
+              console.log('[Sidepanel] Bridge failed, trying native proxy...')
+              data = await browser.runtime.sendMessage({
+                type: 'native-proxy-get-storage',
+                tabId: tab.id,
+                storageType: currentType.value,
+              })
+            }
+          }
+        }
+        else {
+          data = await sendMessage('proxy-get-storage', {
+            tabId: tab.id,
+            storageType: currentType.value,
+          }, 'background')
+        }
       }
       catch (err: any) {
-        // 如果是连接失败错误，说明 content script 未加载
+        // webext-bridge 的错误检查
         if (err.message?.includes('Could not establish connection')
-          || err.message?.includes('Receiving end does not exist')) {
+          || err.message?.includes('Receiving end does not exist')
+          || err.message?.includes('No handler registered')) {
           if (currentRetry < 3) {
             setTimeout(() => refresh(currentRetry + 1), 1000)
             return
@@ -532,12 +767,67 @@ async function refresh(retryCount = 0) {
         throw err
       }
     }
+    else if (currentType.value === 'indexeddb') {
+      try {
+        // eslint-disable-next-line no-console
+        console.log('[Sidepanel] Requesting IndexedDB data...')
+        if (isFirefox) {
+          try {
+            data = await browser.tabs.sendMessage(tab.id, {
+              type: 'get-storage-data',
+              storageType: 'indexeddb',
+            })
+          }
+          catch {
+            console.warn('[Sidepanel] IDB direct request failed, trying bridge proxy...')
+            data = await sendMessage('proxy-get-storage', {
+              tabId: tab.id,
+              storageType: 'indexeddb',
+            }, 'background')
+          }
+        }
+        else {
+          data = await sendMessage('proxy-get-storage', {
+            tabId: tab.id,
+            storageType: 'indexeddb',
+          }, 'background')
+        }
+        // eslint-disable-next-line no-console
+        console.log(`[Sidepanel] Received IDB data: ${Object.keys(data || {}).length} keys`)
+      }
+      catch (err: any) {
+        console.error('[Sidepanel] IndexedDB fetch error:', err)
+        // 同样应用重试逻辑
+        if (err.message?.includes('Could not establish connection')
+          || err.message?.includes('Receiving end does not exist')
+          || err.message?.includes('No handler registered')) {
+          if (currentRetry < 3) {
+            // eslint-disable-next-line no-console
+            console.log(`[Sidepanel] IDB connection error, retrying (${currentRetry + 1}/3)...`)
+            setTimeout(() => refresh(currentRetry + 1), 1000)
+            return
+          }
+        }
+      }
+    }
     else if (currentType.value === 'cookies') {
-      const cookies = await sendMessage('get-cookies', { url: tab.url }, 'background')
-      if (Array.isArray(cookies)) {
-        cookies.forEach((c: any) => {
-          data[c.name] = c.value
-        })
+      try {
+        // 在侧边栏直接调用 Cookie API，无需经过后台中转，提高火狐下的稳定性
+        const cookies = await browser.cookies.getAll({ url: tab.url })
+        if (Array.isArray(cookies)) {
+          cookies.forEach((c: any) => {
+            data[c.name] = c.value
+          })
+        }
+      }
+      catch (err) {
+        console.warn('[Sidepanel] Direct cookie access failed, trying background fallback...', err)
+        const cookies = await sendMessage('get-cookies', { url: tab.url }, 'background')
+        if (Array.isArray(cookies)) {
+          cookies.forEach((c: any) => {
+            data[c.name] = c.value
+          })
+        }
       }
     }
 
@@ -618,15 +908,61 @@ async function handleDelete(key: string) {
   if (!tab?.id)
     return
 
-  if (currentType.value === 'local' || currentType.value === 'session') {
-    await browser.tabs.sendMessage(tab.id, {
-      type: 'delete-storage-data',
-      storageType: currentType.value,
-      key,
-    })
+  if (currentType.value === 'local' || currentType.value === 'session' || currentType.value === 'indexeddb') {
+    try {
+      const payload: any = {
+        tabId: tab.id,
+        storageType: currentType.value,
+        key,
+      }
+
+      if (currentType.value === 'indexeddb') {
+        const parts = key.split(' > ')
+        if (parts.length >= 3) {
+          payload.dbName = parts[0]
+          payload.storeName = parts[1]
+          payload.key = parts.slice(2).join(' > ')
+        }
+      }
+
+      await sendMessage('proxy-delete-storage', payload, 'background')
+    }
+    catch (err) {
+      if (isFirefox) {
+        const payload: any = {
+          type: 'native-proxy-delete-storage',
+          tabId: tab.id,
+          storageType: currentType.value,
+          key,
+        }
+
+        if (currentType.value === 'indexeddb') {
+          const parts = key.split(' > ')
+          if (parts.length >= 3) {
+            payload.dbName = parts[0]
+            payload.storeName = parts[1]
+            payload.key = parts.slice(2).join(' > ')
+          }
+        }
+
+        await browser.runtime.sendMessage(payload)
+      }
+      else {
+        throw err
+      }
+    }
   }
   else if (currentType.value === 'cookies') {
-    await sendMessage('delete-cookie', { url: currentUrl.value, name: key }, 'background')
+    try {
+      await browser.cookies.remove({
+        url: currentUrl.value,
+        name: key,
+      })
+    }
+    catch {
+      console.warn('[Sidepanel] Direct cookie delete failed, trying background fallback...')
+      await sendMessage('delete-cookie', { url: currentUrl.value, name: key }, 'background')
+    }
   }
 
   // 从本地数据中移除
@@ -649,13 +985,51 @@ async function handleSave() {
   if (!tab?.id)
     return
 
-  if (currentType.value === 'local' || currentType.value === 'session') {
-    await browser.tabs.sendMessage(tab.id, {
-      type: 'set-storage-data',
-      storageType: currentType.value,
-      key: selectedKey.value,
-      value: selectedValue.value,
-    })
+  if (currentType.value === 'local' || currentType.value === 'session' || currentType.value === 'indexeddb') {
+    try {
+      const payload: any = {
+        tabId: tab.id,
+        storageType: currentType.value,
+        key: selectedKey.value,
+        value: selectedValue.value,
+      }
+
+      if (currentType.value === 'indexeddb') {
+        const parts = selectedKey.value.split(' > ')
+        if (parts.length >= 3) {
+          payload.dbName = parts[0]
+          payload.storeName = parts[1]
+          payload.key = parts.slice(2).join(' > ')
+        }
+      }
+
+      await sendMessage('proxy-set-storage', payload, 'background')
+    }
+    catch (err) {
+      if (isFirefox) {
+        const payload: any = {
+          type: 'native-proxy-set-storage',
+          tabId: tab.id,
+          storageType: currentType.value,
+          key: selectedKey.value,
+          value: selectedValue.value,
+        }
+
+        if (currentType.value === 'indexeddb') {
+          const parts = selectedKey.value.split(' > ')
+          if (parts.length >= 3) {
+            payload.dbName = parts[0]
+            payload.storeName = parts[1]
+            payload.key = parts.slice(2).join(' > ')
+          }
+        }
+
+        await browser.runtime.sendMessage(payload)
+      }
+      else {
+        throw err
+      }
+    }
 
     // 更新本地数据
     items.value[selectedKey.value] = selectedValue.value
@@ -665,7 +1039,19 @@ async function handleSave() {
     calculateStorageSize()
   }
   else if (currentType.value === 'cookies') {
-    await sendMessage('set-cookie', { url: currentUrl.value, name: selectedKey.value, value: selectedValue.value }, 'background')
+    try {
+      const url = new URL(currentUrl.value)
+      await browser.cookies.set({
+        url: currentUrl.value,
+        name: selectedKey.value,
+        value: selectedValue.value,
+        domain: url.hostname,
+      })
+    }
+    catch {
+      console.warn('[Sidepanel] Direct cookie set failed, trying background fallback...')
+      await sendMessage('set-cookie', { url: currentUrl.value, name: selectedKey.value, value: selectedValue.value }, 'background')
+    }
     await refresh()
   }
 }
@@ -685,12 +1071,47 @@ async function handleClearAll() {
   }
 
   try {
-    if (currentType.value === 'local' || currentType.value === 'session') {
-      // 清除所有 localStorage/sessionStorage
-      const response = await browser.tabs.sendMessage(tab.id, {
-        type: 'clear-storage',
-        storageType: currentType.value,
-      }) as any
+    if (currentType.value === 'local' || currentType.value === 'session' || currentType.value === 'indexeddb') {
+      // 清除存储
+      let response: any
+      try {
+        const payload: any = {
+          tabId: tab.id,
+          storageType: currentType.value,
+        }
+
+        if (currentType.value === 'indexeddb' && selectedKey.value) {
+          const parts = selectedKey.value.split(' > ')
+          if (parts.length >= 2) {
+            payload.dbName = parts[0]
+            payload.storeName = parts[1]
+          }
+        }
+
+        response = await sendMessage('proxy-clear-storage', payload, 'background')
+      }
+      catch (err) {
+        if (isFirefox) {
+          const payload: any = {
+            type: 'native-proxy-clear-storage',
+            tabId: tab.id,
+            storageType: currentType.value,
+          }
+
+          if (currentType.value === 'indexeddb' && selectedKey.value) {
+            const parts = selectedKey.value.split(' > ')
+            if (parts.length >= 2) {
+              payload.dbName = parts[0]
+              payload.storeName = parts[1]
+            }
+          }
+
+          response = await browser.runtime.sendMessage(payload)
+        }
+        else {
+          throw err
+        }
+      }
 
       if (response && response.success === false) {
         showToast(`清除失败: ${response.error}`, 'error')
@@ -699,10 +1120,21 @@ async function handleClearAll() {
     }
     else if (currentType.value === 'cookies') {
       // 清除所有 cookies
-      const cookies = await sendMessage('get-cookies', { url: tab.url }, 'background')
-      if (Array.isArray(cookies)) {
-        for (const cookie of cookies) {
-          await sendMessage('delete-cookie', { url: tab.url, name: (cookie as any).name }, 'background')
+      try {
+        const cookies = await browser.cookies.getAll({ url: tab.url })
+        if (Array.isArray(cookies)) {
+          for (const cookie of cookies) {
+            await browser.cookies.remove({ url: tab.url, name: (cookie as any).name })
+          }
+        }
+      }
+      catch {
+        console.warn('[Sidepanel] Direct cookie clear failed, trying background fallback...')
+        const cookies = await sendMessage('get-cookies', { url: tab.url }, 'background')
+        if (Array.isArray(cookies)) {
+          for (const cookie of cookies) {
+            await sendMessage('delete-cookie', { url: tab.url, name: (cookie as any).name }, 'background')
+          }
         }
       }
     }
@@ -739,10 +1171,38 @@ watch(items, () => {
   calculateStorageSize()
 })
 
+// 处理键盘事件
+function handleKeyDown(e: KeyboardEvent) {
+  // 如果正在输入，不处理
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+    return
+  }
+
+  // Ctrl + C 复制选中项的 value
+  if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
+    // 如果用户已经手动选中了页面上的某些文本，则不干预原生的复制行为
+    const selection = window.getSelection()
+    if (selection && selection.toString().length > 0) {
+      return
+    }
+
+    if (selectedKey.value && selectedValue.value) {
+      navigator.clipboard.writeText(selectedValue.value)
+        .then(() => {
+          showToast(`已复制 ${selectedKey.value} 的值`, 'success', 2000)
+        })
+        .catch(() => {
+          showToast('复制失败', 'error')
+        })
+    }
+  }
+}
+
 onMounted(() => {
   refresh()
   browser.tabs.onUpdated.addListener(handleTabUpdate)
   browser.tabs.onActivated.addListener(handleTabActivated)
+  window.addEventListener('keydown', handleKeyDown)
 
   // 启动时间更新定时器
   updateTime()
@@ -755,6 +1215,7 @@ onMounted(() => {
 onUnmounted(() => {
   browser.tabs.onUpdated.removeListener(handleTabUpdate)
   browser.tabs.onActivated.removeListener(handleTabActivated)
+  window.removeEventListener('keydown', handleKeyDown)
 
   // 清除定时器
   if (timeInterval) {
@@ -769,7 +1230,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main class="flex flex-col h-screen bg-gray-50 text-gray-700" style="font-family: monospace;">
+  <main class="flex flex-col h-screen bg-gray-50 text-gray-700">
     <!-- Header -->
     <header class="flex items-center gap-1 px-2 py-2 bg-white border-b border-gray-200 flex-shrink-0 relative z-[1000]">
       <!-- Custom Type Dropdown -->
@@ -848,7 +1309,7 @@ onUnmounted(() => {
         <div class="absolute left-1.5 top-1/2 -translate-y-1/2 i-carbon-search opacity-30 text-[10px]" />
         <input
           v-model="searchQuery" type="text" placeholder="Search..."
-          class="w-full pl-5 pr-6 py-1 bg-gray-100 border-none rounded text-xs focus:ring-1 focus:ring-blue-500 text-gray-900"
+          class="w-full pl-5 pr-6 py-1 bg-gray-100 border-none rounded text-xs focus:ring-1 focus:ring-blue-500 focus:outline-none text-gray-900"
           style="caret-color: #2563eb;"
         >
         <button
@@ -874,7 +1335,7 @@ onUnmounted(() => {
           <div class="i-carbon-vmdk-disk text-sm" />
         </button>
         <button class="p-1.5 hover:bg-gray-100 rounded text-green-600" title="导入" @click="showImportModal = true">
-          <div class="i-carbon-document-import text-sm" />
+          <div class="i-carbon-document-add text-sm" />
         </button>
         <button class="p-1.5 hover:bg-gray-100 rounded" title="Refresh" @click="() => refresh(0)">
           <div class="i-carbon-renew text-sm" />
@@ -1102,9 +1563,12 @@ onUnmounted(() => {
     </div>
 
     <!-- Content Split View -->
-    <div class="flex-1 flex overflow-hidden content-split-view">
+    <div class="flex-1 flex overflow-hidden content-split-view relative">
       <!-- Left: List -->
-      <div class="flex flex-col border-r border-gray-200 bg-white left-list-panel">
+      <div
+        class="flex flex-col border-r border-gray-200 bg-white left-list-panel overflow-hidden"
+        :style="{ width: `${leftPanelWidth}%` }"
+      >
         <div class="flex items-center justify-between px-3 py-2 bg-gray-50 border-b border-gray-200 h-[48px]">
           <button
             class="text-[10px] text-gray-500 hover:text-blue-600 uppercase font-bold flex items-center gap-1"
@@ -1123,8 +1587,14 @@ onUnmounted(() => {
         />
       </div>
 
+      <!-- Resizer handle -->
+      <div
+        class="resizer-handle w-[4px] h-full cursor-col-resize absolute top-0 bottom-0 z-50 hover:bg-blue-400 transition-colors"
+        :class="{ 'bg-blue-500': isResizing }" :style="{ left: `${leftPanelWidth}%` }" @mousedown="startResizing"
+      />
+
       <!-- Right: Editor -->
-      <div class="flex flex-col bg-white right-editor-panel">
+      <div class="flex flex-col bg-white right-editor-panel overflow-hidden flex-1">
         <ValueEditor
           v-model="selectedValue" class="flex-1"
           :title="selectedPropertyPath ? `${selectedKey}.${selectedPropertyPath}` : selectedKey" @save="handleSave"
@@ -1147,6 +1617,8 @@ onUnmounted(() => {
         :duration="toast.duration" @close="removeToast(toast.id)"
       />
     </div>
+    <!-- Hidden File Input for Import -->
+    <input id="import-file-input" type="file" accept=".json" class="hidden" @change="handleFileChange">
   </main>
 </template>
 
@@ -1158,23 +1630,27 @@ body {
 
 /* 默认双栏布局 */
 .left-list-panel {
-  width: 40%;
   flex-shrink: 0;
+}
+
+.resizer-handle {
+  transform: translateX(-2px);
 }
 
 .right-editor-panel {
   display: flex;
-  flex: 1;
 }
 
-/* 当宽度小于等于 450px 时，隐藏右侧编辑框 */
+/* 当宽度小于等于 450px 时，隐藏右侧编辑框和拖拽条 */
 @media (max-width: 450px) {
-  .right-editor-panel {
-    display: none;
+
+  .right-editor-panel,
+  .resizer-handle {
+    display: none !important;
   }
 
   .left-list-panel {
-    width: 100%;
+    width: 100% !important;
     border-right: none;
   }
 }
