@@ -440,19 +440,28 @@ async function copyFromTab(tabId: number, storageType: CopyStorageType, showNoti
         }, 'background') as Record<string, string>
       }
       catch {
-        // 如果代理失败，尝试原生代理（Firefox）
-        if (isFirefox) {
-          sourceData = await browser.runtime.sendMessage({
-            type: 'native-proxy-get-storage',
-            tabId,
+        // 如果 webext-bridge 代理失败，尝试原生方式
+        try {
+          sourceData = await browser.tabs.sendMessage(tabId, {
+            type: 'get-storage-data',
             storageType,
           })
         }
-        else {
-          if (showNotification) {
-            throw new Error('Failed to get source data')
+        catch {
+          // 如果原生方式也失败，且是 Firefox，尝试原生代理
+          if (isFirefox) {
+            sourceData = await browser.runtime.sendMessage({
+              type: 'native-proxy-get-storage',
+              tabId,
+              storageType,
+            })
           }
-          return 0
+          else {
+            if (showNotification) {
+              throw new Error('Failed to get source data')
+            }
+            return 0
+          }
         }
       }
     }
@@ -496,22 +505,40 @@ async function copyFromTab(tabId: number, storageType: CopyStorageType, showNoti
           }
         }
         else {
-          await sendMessage('proxy-set-storage', payload, 'background')
+          // Chrome/Edge: 优先尝试直接通信，失败则使用代理
+          try {
+            await browser.tabs.sendMessage(currentTab.id, {
+              type: 'set-storage-data',
+              ...payload,
+            })
+          }
+          catch {
+            await sendMessage('proxy-set-storage', payload, 'background')
+          }
         }
       }
     }
     else if (storageType === 'cookies') {
-      // 如果是 Cookie 类型，直接使用 browser.cookies API (火狐下最稳定)
+      // 写入 Cookies
       const targetUrl = currentTab.url || ''
       if (targetUrl) {
-        const url = new URL(targetUrl)
-        for (const [key, value] of Object.entries(sourceData)) {
-          await browser.cookies.set({
-            url: targetUrl,
-            name: key,
-            value,
-            domain: url.hostname,
-          })
+        try {
+          // 尝试直接设置（Firefox 支持）
+          const url = new URL(targetUrl)
+          for (const [key, value] of Object.entries(sourceData)) {
+            await browser.cookies.set({
+              url: targetUrl,
+              name: key,
+              value,
+              domain: url.hostname,
+            })
+          }
+        }
+        catch {
+          // 如果直接设置失败，使用 background 代理（Chrome/Edge）
+          for (const [key, value] of Object.entries(sourceData)) {
+            await sendMessage('set-cookie', { url: targetUrl, name: key, value }, 'background')
+          }
         }
       }
     }
