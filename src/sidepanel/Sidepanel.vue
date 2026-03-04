@@ -55,6 +55,8 @@ const showCopyTabsModal = ref(false)
 const showExportModal = ref(false)
 const showExportAllModal = ref(false)
 const showImportModal = ref(false)
+const showCopyConfirmModal = ref(false)
+const copyTargetTabId = ref<number | null>(null)
 const currentTabId = ref<number | null>(null)
 const allTabs = ref<Array<{ id: number, title: string, url: string }>>([])
 const currentTime = ref('')
@@ -370,18 +372,47 @@ async function processImportData(jsonString: string) {
   }
 }
 
+// 处理标签页选择 - 显示确认对话框
+function handleTabSelect(tabId: number) {
+  copyTargetTabId.value = tabId
+  showCopyConfirmModal.value = true
+}
+
+// 复制当前选中的数据类型
+async function copyCurrentTypeFromTab(tabId: number) {
+  await copyFromTab(tabId, currentType.value)
+}
+
+// 复制所有数据类型
+async function copyAllTypesFromTab(tabId: number) {
+  const allTypes: StorageType[] = ['session', 'local', 'indexeddb', 'cookies']
+  let totalCopied = 0
+
+  for (const type of allTypes) {
+    const count = await copyFromTab(tabId, type, false)
+    totalCopied += count
+  }
+
+  // 关闭弹窗并刷新
+  showCopyConfirmModal.value = false
+  showCopyTabsModal.value = false
+  await refresh(0)
+  showToast(`成功复制全部数据，共 ${totalCopied} 项！`, 'success')
+}
+
 // 从其他标签页复制数据
-async function copyFromTab(tabId: number) {
+type CopyStorageType = 'session' | 'local' | 'indexeddb' | 'cookies'
+async function copyFromTab(tabId: number, storageType: CopyStorageType, showNotification = true): Promise<number> {
   try {
     const [currentTab] = await browser.tabs.query({ active: true, currentWindow: true })
     if (!currentTab?.id)
-      return
+      return 0
 
     let sourceData: Record<string, string> = {}
 
     // 获取源标签页的数据
     // Cookies 类型特殊处理：使用 background 代理获取
-    if (currentType.value === 'cookies') {
+    if (storageType === 'cookies') {
       try {
         const sourceTab = await browser.tabs.get(tabId)
         if (sourceTab.url) {
@@ -394,8 +425,10 @@ async function copyFromTab(tabId: number) {
         }
       }
       catch {
-        showToast('无法获取源标签页的 Cookies', 'error')
-        return
+        if (showNotification) {
+          showToast('无法获取源标签页的 Cookies', 'error')
+        }
+        return 0
       }
     }
     else {
@@ -403,7 +436,7 @@ async function copyFromTab(tabId: number) {
       try {
         sourceData = await sendMessage('proxy-get-storage', {
           tabId,
-          storageType: currentType.value as any,
+          storageType,
         }, 'background') as Record<string, string>
       }
       catch {
@@ -412,26 +445,29 @@ async function copyFromTab(tabId: number) {
           sourceData = await browser.runtime.sendMessage({
             type: 'native-proxy-get-storage',
             tabId,
-            storageType: currentType.value,
+            storageType,
           })
         }
         else {
-          throw new Error('Failed to get source data')
+          if (showNotification) {
+            throw new Error('Failed to get source data')
+          }
+          return 0
         }
       }
     }
 
     // 将数据写入当前标签页
-    if (currentType.value === 'local' || currentType.value === 'session' || currentType.value === 'indexeddb') {
+    if (storageType === 'local' || storageType === 'session' || storageType === 'indexeddb') {
       for (const [key, value] of Object.entries(sourceData)) {
         const payload: any = {
           tabId: currentTab.id,
-          storageType: currentType.value,
+          storageType,
           key,
           value,
         }
 
-        if (currentType.value === 'indexeddb') {
+        if (storageType === 'indexeddb') {
           const parts = key.split(' > ')
           if (parts.length >= 3) {
             payload.dbName = parts[0]
@@ -464,7 +500,7 @@ async function copyFromTab(tabId: number) {
         }
       }
     }
-    else if (currentType.value === 'cookies') {
+    else if (storageType === 'cookies') {
       // 如果是 Cookie 类型，直接使用 browser.cookies API (火狐下最稳定)
       const targetUrl = currentTab.url || ''
       if (targetUrl) {
@@ -480,14 +516,24 @@ async function copyFromTab(tabId: number) {
       }
     }
 
-    // 关闭弹窗并刷新
-    showCopyTabsModal.value = false
-    await refresh(0)
-    showToast(`成功复制 ${Object.keys(sourceData).length} 项数据！`, 'success')
+    const copiedCount = Object.keys(sourceData).length
+
+    if (showNotification) {
+      // 关闭弹窗并刷新
+      showCopyConfirmModal.value = false
+      showCopyTabsModal.value = false
+      await refresh(0)
+      showToast(`成功复制 ${copiedCount} 项数据！`, 'success')
+    }
+
+    return copiedCount
   }
   catch (err) {
     console.error('[Sidepanel] Copy failed:', err)
-    showToast(`复制失败`, 'error')
+    if (showNotification) {
+      showToast(`复制失败`, 'error')
+    }
+    return 0
   }
 }
 
@@ -1423,7 +1469,7 @@ onUnmounted(() => {
               tab.id === currentTabId
                 ? 'bg-blue-50 border-blue-200 cursor-not-allowed opacity-80 current-tab-item'
                 : 'hover:bg-gray-50 border-transparent hover:border-blue-200 cursor-pointer',
-            ]" :disabled="tab.id === currentTabId" @click="copyFromTab(tab.id)"
+            ]" :disabled="tab.id === currentTabId" @click="handleTabSelect(tab.id)"
           >
             <div class="flex items-center justify-between gap-2 mb-1">
               <div
@@ -1442,6 +1488,72 @@ onUnmounted(() => {
             <div class="text-xs truncate" :class="tab.id === currentTabId ? 'text-blue-500' : 'text-gray-500'">
               {{ tab.url }}
             </div>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Copy Confirm Modal -->
+    <div
+      v-if="showCopyConfirmModal"
+      class="absolute inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60]"
+      @click.self="showCopyConfirmModal = false"
+    >
+      <div class="bg-white rounded-lg shadow-xl w-96 overflow-hidden flex flex-col">
+        <!-- Header -->
+        <div class="flex items-center justify-between p-4 border-b border-gray-200 bg-blue-50">
+          <h3 class="text-lg font-bold text-blue-800">
+            确认复制
+          </h3>
+          <button class="p-1 hover:bg-blue-100 rounded text-blue-800" @click="showCopyConfirmModal = false">
+            <div class="i-carbon-close text-lg" />
+          </button>
+        </div>
+
+        <!-- Content -->
+        <div class="p-6">
+          <p class="text-sm text-gray-700 mb-4">
+            您想要复制哪种数据？
+          </p>
+
+          <div class="flex flex-col gap-3">
+            <!-- Copy Current Type -->
+            <button
+              class="w-full py-3 bg-blue-600 text-white rounded hover:bg-blue-700 font-bold flex items-center justify-center gap-2 transition-colors shadow-sm"
+              @click="copyTargetTabId && copyCurrentTypeFromTab(copyTargetTabId)"
+            >
+              <div class="i-carbon-copy text-sm" />
+              仅复制当前类型 ({{ currentTypeLabel }})
+            </button>
+
+            <div class="flex items-center gap-2 my-1">
+              <div class="flex-1 h-px bg-gray-200" />
+              <span class="text-[10px] text-gray-400 font-bold uppercase">或</span>
+              <div class="flex-1 h-px bg-gray-200" />
+            </div>
+
+            <!-- Copy All Types -->
+            <button
+              class="w-full py-3 bg-gray-100 text-gray-700 rounded hover:bg-gray-200 font-bold flex items-center justify-center gap-2 transition-colors"
+              @click="copyTargetTabId && copyAllTypesFromTab(copyTargetTabId)"
+            >
+              <div class="i-carbon-copy-all text-sm" />
+              复制全部类型
+            </button>
+
+            <p class="text-xs text-gray-500 mt-2 text-center">
+              包括 SessionStorage、LocalStorage、IndexedDB 和 Cookies
+            </p>
+          </div>
+        </div>
+
+        <!-- Footer -->
+        <div class="p-4 border-t border-gray-200 bg-gray-50">
+          <button
+            class="w-full py-2 text-gray-600 hover:text-gray-800 font-medium text-sm"
+            @click="showCopyConfirmModal = false"
+          >
+            取消
           </button>
         </div>
       </div>
