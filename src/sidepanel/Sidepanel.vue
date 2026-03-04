@@ -379,35 +379,46 @@ async function copyFromTab(tabId: number) {
 
     let sourceData: Record<string, string> = {}
 
-    // 获取源标签页的数据 (优先使用火狐直接通信或原生代理)
-    if (isFirefox) {
+    // 获取源标签页的数据
+    // Cookies 类型特殊处理：使用 background 代理获取
+    if (currentType.value === 'cookies') {
       try {
-        sourceData = await browser.tabs.sendMessage(tabId, {
-          type: 'get-storage-data',
-          storageType: currentType.value,
-        })
+        const sourceTab = await browser.tabs.get(tabId)
+        if (sourceTab.url) {
+          const cookies = await sendMessage('get-cookies', { url: sourceTab.url }, 'background')
+          if (Array.isArray(cookies)) {
+            cookies.forEach((c: any) => {
+              sourceData[c.name] = c.value
+            })
+          }
+        }
       }
       catch {
-        try {
-          sourceData = await sendMessage('proxy-get-storage', {
-            tabId,
-            storageType: currentType.value as any,
-          }, 'background') as Record<string, string>
-        }
-        catch {
+        showToast('无法获取源标签页的 Cookies', 'error')
+        return
+      }
+    }
+    else {
+      // Local/Session/IndexedDB 使用代理获取
+      try {
+        sourceData = await sendMessage('proxy-get-storage', {
+          tabId,
+          storageType: currentType.value as any,
+        }, 'background') as Record<string, string>
+      }
+      catch {
+        // 如果代理失败，尝试原生代理（Firefox）
+        if (isFirefox) {
           sourceData = await browser.runtime.sendMessage({
             type: 'native-proxy-get-storage',
             tabId,
             storageType: currentType.value,
           })
         }
+        else {
+          throw new Error('Failed to get source data')
+        }
       }
-    }
-    else {
-      sourceData = await sendMessage('proxy-get-storage', {
-        tabId,
-        storageType: currentType.value as any,
-      }, 'background') as Record<string, string>
     }
 
     // 将数据写入当前标签页
